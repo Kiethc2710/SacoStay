@@ -1,4 +1,4 @@
-﻿using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.SignalR;
@@ -13,7 +13,7 @@ using SacoStayAPI.Service;
 using SacoStayAPI.Services;
 using System.IdentityModel.Tokens.Jwt;
 using System.Text;
-using Amazon.S3;
+
 using SacoStayAPI.Hubs;
 
 namespace SacoStayAPI
@@ -67,21 +67,13 @@ namespace SacoStayAPI
             }
 
             builder.Services.AddSingleton<IUserIdProvider, SignalRUserIdProvider>();
-            builder.Services.AddMemoryCache();
+            builder.Services.AddMemoryCache(); 
 
-            // ---- AWS S3 Configuration (Đã sửa lỗi nạp đè credentials) ----
-            var awsOptions = builder.Configuration.GetAWSOptions();
-            awsOptions.Credentials = new Amazon.Runtime.BasicAWSCredentials(
-                builder.Configuration["AWS:AccessKey"],
-                builder.Configuration["AWS:SecretKey"]
-            );
-            builder.Services.AddDefaultAWSOptions(awsOptions);
-            builder.Services.AddAWSService<IAmazonS3>();
 
             // ---- Dependency Injection ----
             builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
             builder.Services.AddScoped<EmailService>();
-            builder.Services.AddScoped<IPhotoService, PhotoService>();
+            builder.Services.AddHttpClient<IPhotoService, PhotoService>();
             builder.Services.AddScoped<IUserProfileService, UserProfileService>();
 
             builder.Services.AddScoped<IPaymentRepository, PaymentRepository>();

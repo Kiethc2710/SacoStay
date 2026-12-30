@@ -1,94 +1,56 @@
-﻿using Amazon.S3;
-using Amazon.S3.Transfer;
-using Amazon.S3.Model;
-using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Configuration;
-using System;
-using System.IO;
-using System.Net;
-using System.Threading.Tasks;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
 
 namespace SacoStayAPI.Service
 {
     public class PhotoService : IPhotoService
     {
+        private readonly HttpClient _http;
         private readonly IConfiguration _config;
-        private readonly IAmazonS3 _s3Client;
 
-        public PhotoService(IConfiguration config, IAmazonS3 s3Client)
+        public PhotoService(HttpClient http, IConfiguration config)
         {
+            _http = http;
             _config = config;
-            _s3Client = s3Client;
         }
 
-        /// <summary>
-        /// Upload ảnh lên S3 và trả về URL truy cập public
-        /// </summary>
-        /// <param name="file">File ảnh từ Request</param>
-        /// <param name="folderName">Tên folder trên S3 (ví dụ: "rooms", "users")</param>
+        private string BaseUrl => (_config["Supabase:Url"] ?? throw new InvalidOperationException("Missing Supabase URL")).TrimEnd('/');
+        private string Bucket => _config["Supabase:Bucket"] ?? "photos";
+        private void SetApiKey(HttpRequestMessage request)
+        {
+            var key = _config["Supabase:ServiceKey"] ?? throw new InvalidOperationException("Missing Supabase service key");
+            request.Headers.Add("apikey", key);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        }
+
         public async Task<string> UploadPhotoAsync(IFormFile file, string folderName)
         {
             if (file == null || file.Length == 0)
                 throw new ArgumentException("File ảnh không hợp lệ hoặc trống.");
-
-            var bucketName = _config["AWS:BucketName"];
-            var region = _config["AWS:Region"];
-
-            // Tạo tên file duy nhất bằng Guid để tránh trùng tên trên S3
-            var fileName = $"{folderName}/{Guid.NewGuid()}_{Path.GetFileName(file.FileName)}";
-
-            using var newStream = new MemoryStream();
-            await file.CopyToAsync(newStream);
-            newStream.Position = 0;
-
-            var uploadRequest = new TransferUtilityUploadRequest
-            {
-                InputStream = newStream,
-                Key = fileName,
-                BucketName = bucketName,
-                CannedACL = S3CannedACL.PublicRead // Cấp quyền đọc công khai để hiển thị trên Web/App
-            };
-
-            var fileTransferUtility = new TransferUtility(_s3Client);
-            await fileTransferUtility.UploadAsync(uploadRequest);
-
-            // Trả về URL public của ảnh sau khi upload thành công
-            return $"https://{bucketName}.s3.{region}.amazonaws.com/{fileName}";
+            var extension = Path.GetExtension(Path.GetFileName(file.FileName)).ToLowerInvariant();
+            var path = Uri.EscapeDataString(folderName) + "/" + Guid.NewGuid() + extension;
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/storage/v1/object/{Uri.EscapeDataString(Bucket)}/{path}");
+            SetApiKey(request);
+            request.Content = new StreamContent(file.OpenReadStream());
+            if (MediaTypeHeaderValue.TryParse(file.ContentType, out var contentType))
+                request.Content.Headers.ContentType = contentType;
+            using var response = await _http.SendAsync(request);
+            response.EnsureSuccessStatusCode();
+            return $"{BaseUrl}/storage/v1/object/public/{Uri.EscapeDataString(Bucket)}/{path}";
         }
 
-        /// <summary>
-        /// Xóa ảnh trên S3 bằng URL của ảnh đó
-        /// </summary>
-        /// <param name="fileUrl">Đường dẫn URL toàn vẹn lưu trong DB</param>
         public async Task<bool> DeletePhotoAsync(string fileUrl)
         {
-            if (string.IsNullOrEmpty(fileUrl)) return false;
-
-            try
-            {
-                var bucketName = _config["AWS:BucketName"];
-
-                // Bóc tách "Key" (đường dẫn file trên S3) từ URL
-                // Ví dụ từ URL: https://sacostay.s3.amazonaws.com/rooms/abc-123.jpg -> lấy ra: "rooms/abc-123.jpg"
-                var uri = new Uri(fileUrl);
-                var key = uri.AbsolutePath.TrimStart('/');
-
-                var deleteRequest = new DeleteObjectRequest
-                {
-                    BucketName = bucketName,
-                    Key = key
-                };
-
-                var response = await _s3Client.DeleteObjectAsync(deleteRequest);
-
-                return response.HttpStatusCode == HttpStatusCode.NoContent ||
-                       response.HttpStatusCode == HttpStatusCode.OK;
-            }
-            catch (Exception)
-            {
-                // Có thể bổ sung log lỗi ở đây nếu cần thiết
-                return false;
-            }
+            if (!Uri.TryCreate(fileUrl, UriKind.Absolute, out var uri)) return false;
+            var prefix = $"{BaseUrl}/storage/v1/object/public/{Uri.EscapeDataString(Bucket)}/";
+            if (!fileUrl.StartsWith(prefix, StringComparison.Ordinal)) return false;
+            var path = fileUrl.Substring(prefix.Length);
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            using var request = new HttpRequestMessage(HttpMethod.Delete, $"{BaseUrl}/storage/v1/object/{Uri.EscapeDataString(Bucket)}");
+            request.Content = JsonContent.Create(new { prefixes = new[] { Uri.UnescapeDataString(path) } });
+            SetApiKey(request);
+            using var response = await _http.SendAsync(request);
+            return response.IsSuccessStatusCode;
         }
     }
 }
